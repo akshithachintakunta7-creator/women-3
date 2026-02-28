@@ -1,0 +1,9 @@
+flask
+flask-cors
+flask-sqlalchemy
+flask-jwt-extended
+psycopg2-binary
+transformers
+torch==2.2.2 --index-url https://download.pytorch.org/whl/cpu
+gunicorn
+python-dotenv

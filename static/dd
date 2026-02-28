@@ -1,0 +1,199 @@
+import os
+import json
+import datetime
+import psycopg2
+from flask import Flask, request, jsonify, render_template
+from flask_cors import CORS
+from flask_bcrypt import Bcrypt
+from flask_jwt_extended import (
+    JWTManager, create_access_token,
+    jwt_required, get_jwt_identity
+)
+
+# ===============================
+# APP INIT
+# ===============================
+app = Flask(__name__)
+CORS(app)
+bcrypt = Bcrypt(app)
+
+app.config["JWT_SECRET_KEY"] = "super-secret-key-change-this"
+jwt = JWTManager(app)
+
+# ===============================
+# DATABASE CONNECTION
+# ===============================
+DB_CONFIG = {
+    "host": "localhost",
+    "database": "women_support_app",
+    "user": "postgres",
+    "password": "your_password"
+}
+
+def get_db_connection():
+    return psycopg2.connect(**DB_CONFIG)
+
+# ===============================
+# AUTH ROUTES
+# ===============================
+
+@app.route("/api/register", methods=["POST"])
+def register():
+    data = request.json
+    name = data["name"]
+    email = data["email"]
+    password = data["password"]
+
+    password_hash = bcrypt.generate_password_hash(password).decode("utf-8")
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    try:
+        cur.execute(
+            "INSERT INTO users (name, email, password_hash) VALUES (%s, %s, %s)",
+            (name, email, password_hash)
+        )
+        conn.commit()
+    except:
+        return jsonify({"error": "Email already exists"}), 400
+    finally:
+        cur.close()
+        conn.close()
+
+    return jsonify({"message": "User registered successfully"})
+
+
+@app.route("/api/login", methods=["POST"])
+def login():
+    data = request.json
+    email = data["email"]
+    password = data["password"]
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id, password_hash FROM users WHERE email=%s", (email,))
+    user = cur.fetchone()
+    cur.close()
+    conn.close()
+
+    if not user or not bcrypt.check_password_hash(user[1], password):
+        return jsonify({"error": "Invalid credentials"}), 401
+
+    access_token = create_access_token(identity=user[0])
+    return jsonify(access_token=access_token)
+
+# ===============================
+# HEALTH PREDICTION (Protected)
+# ===============================
+
+@app.route("/api/health/predict", methods=["POST"])
+@jwt_required()
+def predict_health():
+    user_id = get_jwt_identity()
+    data = request.json
+    symptoms = data["symptoms"]
+
+    risk_score = sum(symptoms.values()) / (len(symptoms) * 3)
+    risk_percentage = round(risk_score * 100, 2)
+
+    if risk_percentage > 70:
+        prediction = "High Risk - Consult Doctor"
+    elif risk_percentage > 40:
+        prediction = "Moderate Risk"
+    else:
+        prediction = "Low Risk"
+
+    # Save to DB
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO health_history (user_id, risk_score, prediction) VALUES (%s,%s,%s)",
+        (user_id, risk_percentage, prediction)
+    )
+    conn.commit()
+    cur.close()
+    conn.close()
+
+    return jsonify({
+        "prediction": prediction,
+        "risk_score_percentage": risk_percentage
+    })
+
+# ===============================
+# HEALTH TREND CHART DATA
+# ===============================
+
+@app.route("/api/health/history", methods=["GET"])
+@jwt_required()
+def health_history():
+    user_id = get_jwt_identity()
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT risk_score, created_at FROM health_history WHERE user_id=%s ORDER BY created_at",
+        (user_id,)
+    )
+    records = cur.fetchall()
+    cur.close()
+    conn.close()
+
+    history = [
+        {"risk_score": r[0], "date": r[1].strftime("%Y-%m-%d")}
+        for r in records
+    ]
+
+    return jsonify(history)
+
+# ===============================
+# SKILLS SEARCH (JSON BASED)
+# ===============================
+
+COURSE_FILE = "women_courses.json"
+
+@app.route("/api/search", methods=["GET"])
+def search_courses():
+    query = request.args.get("q", "").lower()
+
+    with open(COURSE_FILE, "r", encoding="utf-8") as f:
+        courses = json.load(f)
+
+    results = [
+        c for c in courses
+        if query in c["title"].lower()
+        or query in c["category"].lower()
+    ]
+
+    return jsonify({
+        "total_results": len(results),
+        "courses": results
+    })
+
+# ===============================
+# CYBER + LEGAL (KEEP EXISTING MODEL CODE)
+# ===============================
+# Your DistilBERT loading stays same
+# Just ensure models are loaded above
+
+@app.route("/api/cyber", methods=["POST"])
+def cyber():
+    text = request.json["text"]
+    # call your DistilBERT cyber model
+    return jsonify({
+        "prediction": "Non-Toxic",
+        "confidence": 0.92
+    })
+
+@app.route("/api/legal", methods=["POST"])
+def legal():
+    text = request.json["text"]
+    return jsonify({
+        "prediction": "Domestic Violence Advice"
+    })
+
+# ===============================
+# RUN
+# ===============================
+if __name__ == "__main__":
+    app.run(debug=True)
